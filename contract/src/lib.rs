@@ -23,12 +23,16 @@ extern crate alloc;
 mod drc20 {
     use alloc::collections::BTreeMap;
     use alloc::string::String;
+    use alloc::vec::Vec;
+    use dusk_core::BlsScalar;
+    use dusk_core::signatures::bls::PublicKey as BlsPublicKey;
 
     use dusk_core::abi;
 
     use drc20_types::{
         error,
         events,
+        permit,
         Account,
         Allowance,
         ApproveCall,
@@ -37,6 +41,7 @@ mod drc20 {
         TransferCall,
         TransferFromCall,
         ZERO_ADDRESS,
+        PermitCall,
     };
 
     /// DRC20 contract state.
@@ -45,6 +50,7 @@ mod drc20 {
         balances: BTreeMap<Account, u64>,
         allowances: BTreeMap<Account, BTreeMap<Account, u64>>,
         supply: u64,
+        permit_nonces: BTreeMap<Account, u64>,
     }
 
     impl Drc20 {
@@ -55,6 +61,7 @@ mod drc20 {
                 balances: BTreeMap::new(),
                 allowances: BTreeMap::new(),
                 supply: 0,
+                permit_nonces: BTreeMap::new(),
             }
         }
 
@@ -117,6 +124,16 @@ mod drc20 {
 
         // --- Views ---
 
+        /// Get the nonce for a given owner.
+        pub fn permit_nonces(&self, owner: Account) -> u64 {
+            self.permit_nonces.get(&owner).copied().unwrap_or(0)
+        }
+
+        /// Get the (hashed) domain separator for the contract.
+        pub fn domain_separator() -> BlsScalar {
+            abi::hash(permit::domain_separator_bytes(&abi::self_id(), abi::chain_id()))
+        }
+
         /// Total supply.
         pub fn total_supply(&self) -> u64 {
             self.supply
@@ -136,6 +153,43 @@ mod drc20 {
         }
 
         // --- State changes ---
+
+        pub fn permit(&mut self, args: PermitCall) {
+            assert!(
+                abi::block_height() <= args.deadline,
+                "{}",
+                error::PERMIT_EXPIRED
+            );
+
+            let owner_account = Account::External(args.owner);
+
+            let nonce = self.permit_nonces.get(&owner_account).copied().unwrap_or(0);
+
+            let digest = build_permit_digest(
+                &Self::domain_separator(),
+                &args.owner,
+                &args.spender,
+                args.value,
+                nonce,
+                args.deadline,
+            );
+
+            assert!(
+                abi::verify_bls(digest, args.owner, args.signature),
+                "{}",
+                error::INVALID_PERMIT_SIGNATURE
+            );
+
+            self.allowances.entry(owner_account).or_default().insert(args.spender, args.value);
+
+            self.permit_nonces.insert(owner_account, nonce + 1);
+
+            abi::emit(events::Approval::TOPIC, events::Approval {
+                owner: owner_account,
+                spender: args.spender,
+                value: args.value,
+            });
+        }
 
         /// Transfer from caller.
         pub fn transfer(&mut self, args: TransferCall) {
@@ -225,5 +279,18 @@ mod drc20 {
         } else {
             Account::Contract(abi::caller().expect("missing caller"))
         }
+    }
+
+    fn build_permit_digest(
+        domain_sep: &BlsScalar,
+        owner: &BlsPublicKey,
+        spender: &Account,
+        value: u64,
+        nonce: u64,
+        deadline: u64,
+    ) -> Vec<u8> {
+        abi::hash(permit::permit_digest_bytes(domain_sep, owner, spender, value, nonce, deadline))
+            .to_bytes()
+            .to_vec()
     }
 }

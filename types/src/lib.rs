@@ -14,6 +14,7 @@ pub mod account;
 pub mod calls;
 pub mod error;
 pub mod events;
+pub mod permit;
 
 pub use account::Account;
 pub use calls::{
@@ -24,6 +25,7 @@ pub use calls::{
     InitBalance,
     TransferCall,
     TransferFromCall,
+    PermitCall,
 };
 
 use dusk_core::abi::ContractId;
